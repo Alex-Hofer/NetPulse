@@ -3,9 +3,9 @@
 //! `GetExtendedTcpTable` / `GetExtendedUdpTable` return every endpoint of the
 //! machine together with its owning PID. No elevation is required.
 
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use thiserror::Error;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -33,6 +33,15 @@ fn remote_or_none(ip: IpAddr, port: u16, state: SocketState) -> Option<SocketAdd
     }
 }
 
+/// Failure while reading an IP Helper table.
+#[derive(Debug, Error)]
+pub enum SocketError {
+    #[error("{table} table query failed (code {code})")]
+    Query { table: &'static str, code: u32 },
+    #[error("socket table kept growing")]
+    TableKeptGrowing,
+}
+
 /// Which tables to query.
 #[derive(Debug, Clone, Copy)]
 enum Table {
@@ -40,9 +49,20 @@ enum Table {
     Udp,
 }
 
+impl Table {
+    fn name(self, family: u32) -> &'static str {
+        match (self, family == AF_INET6.0 as u32) {
+            (Table::Tcp, false) => "tcp4",
+            (Table::Tcp, true) => "tcp6",
+            (Table::Udp, false) => "udp4",
+            (Table::Udp, true) => "udp6",
+        }
+    }
+}
+
 /// Calls the size-negotiating IP Helper function until the buffer is big enough.
 /// Returns an 8-byte aligned buffer holding the `*_TABLE_OWNER_PID` struct.
-fn fetch_table(table: Table, family: u32) -> io::Result<Vec<u64>> {
+fn fetch_table(table: Table, family: u32) -> Result<Vec<u64>, SocketError> {
     let mut size: u32 = 0;
     let mut buf: Vec<u64> = Vec::new();
     // The table can grow between the size query and the real call; retry a few times.
@@ -74,9 +94,12 @@ fn fetch_table(table: Table, family: u32) -> io::Result<Vec<u64>> {
             size = (words * 8) as u32;
             continue;
         }
-        return Err(io::Error::from_raw_os_error(rc as i32));
+        return Err(SocketError::Query {
+            table: table.name(family),
+            code: rc,
+        });
     }
-    Err(io::Error::other("socket table kept growing"))
+    Err(SocketError::TableKeptGrowing)
 }
 
 /// Interprets `buf` as `{ dwNumEntries: u32, table: [R; dwNumEntries] }`.
@@ -96,14 +119,14 @@ unsafe fn rows<R>(buf: &[u64]) -> &[R] {
 }
 
 /// Raw IPv4 TCP rows (needed by the firewall to reset connections with `SetTcpEntry`).
-pub fn tcp4_rows() -> io::Result<Vec<MIB_TCPROW_OWNER_PID>> {
+pub fn tcp4_rows() -> Result<Vec<MIB_TCPROW_OWNER_PID>, SocketError> {
     let buf = fetch_table(Table::Tcp, AF_INET.0 as u32)?;
     // SAFETY: buffer was filled by GetExtendedTcpTable(AF_INET, OWNER_PID_ALL).
     Ok(unsafe { rows::<MIB_TCPROW_OWNER_PID>(&buf) }.to_vec())
 }
 
 /// Enumerates all TCP and UDP endpoints (IPv4 and IPv6).
-pub fn enumerate() -> io::Result<Vec<SocketEntry>> {
+pub fn enumerate() -> Result<Vec<SocketEntry>, SocketError> {
     let mut out = Vec::with_capacity(512);
 
     let tcp4 = fetch_table(Table::Tcp, AF_INET.0 as u32)?;
@@ -232,6 +255,25 @@ mod tests {
         // SAFETY: as above.
         let r = unsafe { rows::<MIB_UDPROW_OWNER_PID>(&buf) };
         assert!(r.len() <= 2);
+    }
+
+    #[test]
+    fn socket_error_display() {
+        let q = SocketError::Query {
+            table: "tcp4",
+            code: 87,
+        };
+        assert_eq!(q.to_string(), "tcp4 table query failed (code 87)");
+        assert_eq!(
+            SocketError::TableKeptGrowing.to_string(),
+            "socket table kept growing"
+        );
+    }
+
+    #[test]
+    fn table_names_cover_families() {
+        assert_eq!(Table::Tcp.name(AF_INET.0 as u32), "tcp4");
+        assert_eq!(Table::Udp.name(AF_INET6.0 as u32), "udp6");
     }
 
     #[test]

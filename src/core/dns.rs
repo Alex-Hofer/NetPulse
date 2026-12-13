@@ -5,6 +5,7 @@
 //! A slow or dead DNS server therefore only delays names, never the caller.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -34,11 +35,11 @@ pub struct DnsResolver {
 
 impl DnsResolver {
     /// Starts `workers` threads using the system resolver (`getnameinfo`).
-    pub fn new(workers: usize) -> Self {
+    pub fn new(workers: usize) -> io::Result<Self> {
         Self::with_backend(workers, Arc::new(system_lookup))
     }
 
-    pub fn with_backend(workers: usize, backend: LookupFn) -> Self {
+    pub fn with_backend(workers: usize, backend: LookupFn) -> io::Result<Self> {
         let (tx, rx) = bounded::<IpAddr>(QUEUE_CAPACITY);
         let resolver = Self {
             cache: Arc::new(RwLock::new(HashMap::new())),
@@ -69,10 +70,9 @@ impl DnsResolver {
                             p.remove(&ip);
                         }
                     }
-                })
-                .expect("spawn dns worker");
+                })?;
         }
-        resolver
+        Ok(resolver)
     }
 
     /// Returns the cached name, scheduling a lookup on a miss. Never blocks on I/O.
@@ -160,7 +160,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             Some(format!("host-{ip}"))
         });
-        let r = DnsResolver::with_backend(2, backend);
+        let r = DnsResolver::with_backend(2, backend).unwrap();
         let ip: IpAddr = Ipv4Addr::new(93, 184, 216, 34).into();
 
         let t = Instant::now();
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn failures_are_cached_as_no_name() {
         let backend: LookupFn = Arc::new(|_| None);
-        let r = DnsResolver::with_backend(1, backend);
+        let r = DnsResolver::with_backend(1, backend).unwrap();
         let ip: IpAddr = Ipv4Addr::new(10, 1, 2, 3).into();
         r.lookup(ip);
         assert!(wait_until(|| r.cached() == 1));
@@ -194,7 +194,7 @@ mod tests {
             thread::sleep(Duration::from_millis(30));
             Some("x".into())
         });
-        let r = DnsResolver::with_backend(4, backend);
+        let r = DnsResolver::with_backend(4, backend).unwrap();
         let ip: IpAddr = Ipv4Addr::new(1, 1, 1, 1).into();
         for _ in 0..50 {
             r.lookup(ip);

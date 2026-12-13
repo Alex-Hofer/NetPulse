@@ -59,6 +59,15 @@ cargo test
 - [x] Loopback traffic is counted as both up and down for the same PID (e.g. `esrv_svc.exe`); filter by `daddr` loopback in the ETW callback (fixed: skipped in ETW callback; verified elevated: esrv_svc.exe 8 KB/s → 0)
 - [ ] Code signing + MSI (out of scope for v0.1)
 
+## Milestone 5 – Quality
+
+- [x] Typed errors (`CliError`, `SocketError`, `WfpError`) with exit codes; clippy denies `unwrap`/`expect`/`panic` and undocumented `unsafe`
+- [x] Integration tests (`tests/cli.rs`) run the real binary: exit codes, usage, JSON shape, deterministic `--dump-apps --demo`
+- [x] `--dump-apps --demo`: headless, deterministic snapshot after 3 simulated seconds
+- [x] `scripts/e2e.ps1`: CLI checks, GUI smoke test, admin cleanup checks (ETW session, WFP filters); CI runs it with `-SkipBuild -NoGui`
+- [x] `cargo deny check` (`deny.toml`: RustSec advisories, license allow list, bans, sources) locally and as CI job `supply-chain`
+- [x] Coverage report with `cargo llvm-cov` (local summary, CI job `coverage` with step summary and `lcov.info` artifact; no external upload service)
+
 ## Backlog (ideas, not committed)
 
 - GeoIP / ASN column from a bundled MaxMind-compatible DB

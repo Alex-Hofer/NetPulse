@@ -26,7 +26,38 @@ jobs:
         run: cargo test
       - name: Release build
         run: cargo build --release
+      - name: E2E (CLI only)
+        run: powershell -ExecutionPolicy Bypass -File scripts/e2e.ps1 -SkipBuild -NoGui
       - uses: actions/upload-artifact@v4
         with:
           name: netpulse-windows-x64
           path: target/release/netpulse.exe
+
+  supply-chain:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  coverage:
+    name: coverage
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Coverage summary
+        shell: pwsh
+        run: cargo llvm-cov --summary-only | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - name: Coverage report (lcov)
+        run: cargo llvm-cov --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info

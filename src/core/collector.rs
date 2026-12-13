@@ -3,6 +3,7 @@
 //! Runs on its own thread (see [`spawn`]) or synchronously for the CLI.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -85,7 +86,7 @@ impl Collector {
         let (etw, etw_status) = if enable_etw {
             match EtwMonitor::start() {
                 Ok(m) => (Some(m), EtwStatus::Running),
-                Err(reason) => (None, EtwStatus::Unavailable(reason)),
+                Err(err) => (None, EtwStatus::Unavailable(err.to_string())),
             }
         } else {
             (
@@ -138,28 +139,9 @@ impl Collector {
         // ---- group sockets and traffic by executable ----
         let mut pid_info: HashMap<u32, ProcessInfo> = HashMap::new();
         let mut builders: HashMap<String, AppBuilder> = HashMap::new();
-        let processes = &mut self.processes;
-        let mut builder_for = |pid: u32, builders: &mut HashMap<String, AppBuilder>| -> String {
-            let info = pid_info
-                .entry(pid)
-                .or_insert_with(|| processes.lookup(pid))
-                .clone();
-            let key = app_key(&info);
-            let b = builders.entry(key.clone()).or_insert_with(|| AppBuilder {
-                name: info.name.clone(),
-                path: info.path.clone(),
-                ..Default::default()
-            });
-            if !b.pids.contains(&pid) {
-                b.pids.push(pid);
-            }
-            key
-        };
-
         for s in sockets {
-            let key = builder_for(s.pid, &mut builders);
+            let b = builder_mut(&mut builders, &mut pid_info, &mut self.processes, s.pid);
             let remote_host = s.remote.and_then(|r| self.dns.lookup(r.ip()));
-            let b = builders.get_mut(&key).expect("builder just inserted");
             if s.is_outbound_remote() {
                 let label = remote_host
                     .clone()
@@ -176,8 +158,7 @@ impl Collector {
             });
         }
         for (pid, bytes) in &traffic {
-            let key = builder_for(*pid, &mut builders);
-            let b = builders.get_mut(&key).expect("builder just inserted");
+            let b = builder_mut(&mut builders, &mut pid_info, &mut self.processes, *pid);
             b.bytes.up += bytes.up;
             b.bytes.down += bytes.down;
         }
@@ -298,6 +279,25 @@ impl Collector {
     }
 }
 
+/// Returns the builder of the app owning `pid`, creating it on first sight.
+fn builder_mut<'a>(
+    builders: &'a mut HashMap<String, AppBuilder>,
+    pid_info: &mut HashMap<u32, ProcessInfo>,
+    processes: &mut ProcessCache,
+    pid: u32,
+) -> &'a mut AppBuilder {
+    let info = pid_info.entry(pid).or_insert_with(|| processes.lookup(pid));
+    let b = builders.entry(app_key(info)).or_insert_with(|| AppBuilder {
+        name: info.name.clone(),
+        path: info.path.clone(),
+        ..Default::default()
+    });
+    if !b.pids.contains(&pid) {
+        b.pids.push(pid);
+    }
+    b
+}
+
 /// Default order: busiest first, then most connections, then name.
 pub fn sort_default(apps: &mut [AppSummary]) {
     apps.sort_by(|a, b| {
@@ -331,13 +331,19 @@ impl CollectorHandle {
 pub type Waker = Box<dyn Fn() + Send + 'static>;
 
 /// Starts the collector thread for the real system.
-pub fn spawn(interval: Duration, elevated: bool, waker: Option<Waker>) -> CollectorHandle {
+pub fn spawn(
+    interval: Duration,
+    elevated: bool,
+    waker: Option<Waker>,
+) -> io::Result<CollectorHandle> {
+    // Built here so a failed worker spawn is reported to the caller, not lost in the thread.
+    let dns = DnsResolver::new(4)?;
     spawn_source(
         interval,
         Snapshot::empty(elevated),
         move || {
             // Created on the worker thread so the ETW session lives and dies with it.
-            let mut collector = Collector::new(DnsResolver::new(4), elevated, elevated);
+            let mut collector = Collector::new(dns, elevated, elevated);
             move || collector.tick()
         },
         waker,
@@ -353,7 +359,7 @@ pub fn spawn_source<S, F>(
     initial: Snapshot,
     make_source: F,
     waker: Option<Waker>,
-) -> CollectorHandle
+) -> io::Result<CollectorHandle>
 where
     F: FnOnce() -> S + Send + 'static,
     S: FnMut() -> (Snapshot, Vec<AppEvent>),
@@ -383,15 +389,14 @@ where
                     thread::sleep(Duration::from_millis(25));
                 }
             }
-        })
-        .expect("spawn collector thread");
+        })?;
 
-    CollectorHandle {
+    Ok(CollectorHandle {
         snapshot,
         events: rx,
         shutdown,
         thread: Some(thread),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -416,7 +421,7 @@ mod tests {
 
     #[test]
     fn live_tick_produces_grouped_apps() {
-        let dns = DnsResolver::with_backend(1, Arc::new(|_| None));
+        let dns = DnsResolver::with_backend(1, Arc::new(|_| None)).unwrap();
         let mut c = Collector::new(dns, false, false);
         let (s1, ev1) = c.tick();
         assert_eq!(s1.seq, 1);

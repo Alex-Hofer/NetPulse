@@ -196,6 +196,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+Supply chain, coverage and end-to-end checks:
+
+```powershell
+cargo deny check                  # advisories, licenses, bans, sources (deny.toml)
+cargo llvm-cov --summary-only     # line coverage (needs cargo-llvm-cov and llvm-tools-preview)
+.\scripts\e2e.ps1                 # CLI, GUI smoke test; run as admin for the ETW/WFP cleanup checks
+```
+
 `--dump-connections` was compared against `netstat -ano` on a live machine: all 38 established IPv4 connections appeared in both outputs.
 
 ## Project layout

@@ -7,6 +7,7 @@
 pub mod wfp;
 
 use std::collections::HashMap;
+use std::io;
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -62,7 +63,7 @@ impl FirewallHandle {
 }
 
 /// Spawns the firewall thread. The engine is opened lazily on the first block request.
-pub fn spawn(on_event: Box<dyn Fn() + Send>) -> FirewallHandle {
+pub fn spawn(on_event: Box<dyn Fn() + Send>) -> io::Result<FirewallHandle> {
     let (cmd_tx, cmd_rx) = bounded::<FirewallCommand>(32);
     let (ev_tx, ev_rx) = bounded::<FirewallEvent>(64);
     let thread = thread::Builder::new()
@@ -92,14 +93,20 @@ pub fn spawn(on_event: Box<dyn Fn() + Send>) -> FirewallHandle {
                                         reset_connections: reset,
                                     }
                                 }
-                                Err(message) => FirewallEvent::Error { key, message },
+                                Err(err) => FirewallEvent::Error {
+                                    key,
+                                    message: err.to_string(),
+                                },
                             }
                         }
                     }
                     FirewallCommand::Unblock { key } => match rules.remove(&key) {
                         Some(rule) => match engine.as_mut().map(|e| e.unblock(rule)) {
                             Some(Ok(())) | None => FirewallEvent::Unblocked { key },
-                            Some(Err(message)) => FirewallEvent::Error { key, message },
+                            Some(Err(err)) => FirewallEvent::Error {
+                                key,
+                                message: err.to_string(),
+                            },
                         },
                         None => FirewallEvent::Unblocked { key },
                     },
@@ -109,14 +116,13 @@ pub fn spawn(on_event: Box<dyn Fn() + Send>) -> FirewallHandle {
             }
             // Channel closed → drop engine → BFE removes every dynamic filter.
             drop(engine);
-        })
-        .expect("spawn firewall thread");
+        })?;
 
-    FirewallHandle {
+    Ok(FirewallHandle {
         tx: Some(cmd_tx),
         events: ev_rx,
         thread: Some(thread),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -126,7 +132,7 @@ mod tests {
 
     #[test]
     fn unblock_of_unknown_app_is_a_no_op() {
-        let fw = spawn(Box::new(|| {}));
+        let fw = spawn(Box::new(|| {})).unwrap();
         assert!(fw.send(FirewallCommand::Unblock { key: "x".into() }));
         let ev = fw.events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(ev, FirewallEvent::Unblocked { key: "x".into() });
@@ -135,7 +141,7 @@ mod tests {
 
     #[test]
     fn block_reports_result_without_hanging() {
-        let fw = spawn(Box::new(|| {}));
+        let fw = spawn(Box::new(|| {})).unwrap();
         let exe = std::env::current_exe()
             .unwrap()
             .to_string_lossy()

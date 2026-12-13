@@ -2,6 +2,7 @@
 
 use std::io;
 
+use thiserror::Error;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -35,9 +36,17 @@ pub fn is_elevated() -> bool {
     ok.is_ok() && elevation.TokenIsElevated != 0
 }
 
+#[derive(Debug, Error)]
+pub enum RelaunchError {
+    #[error("cannot determine executable path: {0}")]
+    CurrentExe(#[from] io::Error),
+    #[error("elevation was cancelled or failed")]
+    Declined,
+}
+
 /// Starts a new elevated instance of this executable (UAC prompt).
 /// On success the caller should exit.
-pub fn relaunch_as_admin() -> io::Result<()> {
+pub fn relaunch_as_admin() -> Result<(), RelaunchError> {
     let exe = std::env::current_exe()?;
     let exe = HSTRING::from(exe.as_os_str());
     // SAFETY: all string arguments are valid NUL-terminated wide strings for the call.
@@ -55,7 +64,7 @@ pub fn relaunch_as_admin() -> io::Result<()> {
     if rc.0 as usize > 32 {
         Ok(())
     } else {
-        Err(io::Error::other("elevation was cancelled or failed"))
+        Err(RelaunchError::Declined)
     }
 }
 
@@ -69,6 +78,16 @@ pub fn attach_parent_console() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relaunch_error_display() {
+        assert_eq!(
+            super::RelaunchError::Declined.to_string(),
+            "elevation was cancelled or failed"
+        );
+        let io = std::io::Error::other("boom");
+        assert!(super::RelaunchError::from(io).to_string().contains("boom"));
+    }
+
     #[test]
     fn elevation_check_does_not_panic() {
         // Value depends on how the test runner was started; only the call path matters.

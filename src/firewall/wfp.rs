@@ -5,6 +5,7 @@
 //! `FwpmEngineClose0` *or when this process dies for any reason*. NetPulse can
 //! therefore never leave a permanent network lockout behind.
 
+use thiserror::Error;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::{
     MIB_TCP_STATE_DELETE_TCB, MIB_TCP_STATE_ESTAB, MIB_TCPROW_LH, MIB_TCPROW_LH_0, SetTcpEntry,
@@ -32,29 +33,41 @@ pub struct BlockRule {
     pub v6: u64,
 }
 
-/// Translates a Win32/WFP status code into a short message.
-pub fn describe(code: u32) -> String {
-    if code == ERROR_ACCESS_DENIED.0 || code == 0x8032_0042 {
-        return "requires Administrator (access denied)".into();
-    }
+/// `FWP_E_ACCESS_DENIED`
+const FWP_E_ACCESS_DENIED: u32 = 0x8032_0042;
+
+#[derive(Debug, Error)]
+pub enum WfpError {
+    #[error("requires Administrator (access denied)")]
+    AccessDenied,
+    #[error("{call} failed: {} (0x{code:08X})", win32_message(*.code))]
+    Api { call: &'static str, code: u32 },
+    #[error("cannot create sublayer key: {0}")]
+    SublayerKey(windows::core::Error),
+}
+
+/// System text for a Win32/WFP status code.
+fn win32_message(code: u32) -> String {
     let hr = if code & 0x8000_0000 != 0 {
         windows::core::HRESULT(code as i32)
     } else {
         windows::Win32::Foundation::WIN32_ERROR(code).to_hresult()
     };
     let msg = hr.message();
-    if msg.trim().is_empty() {
-        format!("WFP error 0x{code:08X}")
+    let msg = msg.trim();
+    if msg.is_empty() {
+        "unknown error".into()
     } else {
-        format!("{} (0x{code:08X})", msg.trim())
+        msg.into()
     }
 }
 
-fn check(code: u32) -> Result<(), String> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(describe(code))
+/// Maps a status code from the Fwpm function `call` to a typed result.
+fn check(call: &'static str, code: u32) -> Result<(), WfpError> {
+    match code {
+        0 => Ok(()),
+        c if c == ERROR_ACCESS_DENIED.0 || c == FWP_E_ACCESS_DENIED => Err(WfpError::AccessDenied),
+        code => Err(WfpError::Api { call, code }),
     }
 }
 
@@ -75,7 +88,7 @@ pub struct WfpEngine {
 
 impl WfpEngine {
     /// Opens the engine in a dynamic session and registers NetPulse's sublayer.
-    pub fn open() -> Result<Self, String> {
+    pub fn open() -> Result<Self, WfpError> {
         let mut name = wide("NetPulse dynamic session");
         let mut desc = wide("Temporary per-app blocks; removed automatically when NetPulse exits");
         let mut session = FWPM_SESSION0 {
@@ -87,7 +100,7 @@ impl WfpEngine {
 
         let mut handle = HANDLE::default();
         // SAFETY: `session` and its strings outlive the call; `handle` is an out-pointer.
-        check(unsafe {
+        check("FwpmEngineOpen0", unsafe {
             FwpmEngineOpen0(
                 PCWSTR::null(),
                 RPC_C_AUTHN_WINNT,
@@ -98,7 +111,7 @@ impl WfpEngine {
         })?;
         let engine = Self {
             handle,
-            sublayer: GUID::new().map_err(|e| format!("cannot create sublayer key: {e}"))?,
+            sublayer: GUID::new().map_err(WfpError::SublayerKey)?,
         };
 
         let mut sl_name = wide("NetPulse");
@@ -112,7 +125,9 @@ impl WfpEngine {
         sublayer.displayData.description = PWSTR(sl_desc.as_mut_ptr());
         // SAFETY: valid engine handle; `sublayer` and its strings outlive the call.
         // On error the engine is closed by Drop.
-        check(unsafe { FwpmSubLayerAdd0(engine.handle, &sublayer, None) })?;
+        check("FwpmSubLayerAdd0", unsafe {
+            FwpmSubLayerAdd0(engine.handle, &sublayer, None)
+        })?;
         Ok(engine)
     }
 
@@ -123,13 +138,18 @@ impl WfpEngine {
 
     /// Blocks new outbound connections (IPv4 + IPv6) of the executable at `path`.
     /// Both filters are added in one transaction: either both exist or neither.
-    pub fn block_app(&mut self, path: &str) -> Result<BlockRule, String> {
+    pub fn block_app(&mut self, path: &str) -> Result<BlockRule, WfpError> {
         let mut app_id: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
         // SAFETY: `app_id` receives an engine-allocated blob, freed below.
-        check(unsafe { FwpmGetAppIdFromFileName0(&HSTRING::from(path), &mut app_id) })?;
+        check("FwpmGetAppIdFromFileName0", unsafe {
+            FwpmGetAppIdFromFileName0(&HSTRING::from(path), &mut app_id)
+        })?;
 
         // SAFETY: valid engine handle.
-        let result = check(unsafe { FwpmTransactionBegin0(self.handle, 0) }).and_then(|()| {
+        let result = check("FwpmTransactionBegin0", unsafe {
+            FwpmTransactionBegin0(self.handle, 0)
+        })
+        .and_then(|()| {
             let added = self
                 .add_block_filter(FWPM_LAYER_ALE_AUTH_CONNECT_V4, app_id, path)
                 .and_then(|v4| {
@@ -139,7 +159,9 @@ impl WfpEngine {
             match added {
                 Ok(rule) => {
                     // SAFETY: a transaction is open on this handle.
-                    check(unsafe { FwpmTransactionCommit0(self.handle) })?;
+                    check("FwpmTransactionCommit0", unsafe {
+                        FwpmTransactionCommit0(self.handle)
+                    })?;
                     Ok(rule)
                 }
                 Err(e) => {
@@ -165,7 +187,7 @@ impl WfpEngine {
         layer: GUID,
         app_id: *mut FWP_BYTE_BLOB,
         path: &str,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, WfpError> {
         let file = path.rsplit('\\').next().unwrap_or(path);
         let mut name = wide(&format!("NetPulse block: {file}"));
         let mut desc = wide("Dynamic outbound block created by NetPulse");
@@ -192,17 +214,19 @@ impl WfpEngine {
 
         let mut id = 0u64;
         // SAFETY: every pointer inside `filter` refers to locals that outlive the call.
-        check(unsafe { FwpmFilterAdd0(self.handle, &filter, None, Some(&mut id)) })?;
+        check("FwpmFilterAdd0", unsafe {
+            FwpmFilterAdd0(self.handle, &filter, None, Some(&mut id))
+        })?;
         Ok(id)
     }
 
     /// Removes both filters of a block rule.
-    pub fn unblock(&mut self, rule: BlockRule) -> Result<(), String> {
+    pub fn unblock(&mut self, rule: BlockRule) -> Result<(), WfpError> {
         // SAFETY: valid engine handle; deleting an unknown ID just returns an error code.
         let a = unsafe { FwpmFilterDeleteById0(self.handle, rule.v4) };
         // SAFETY: as above.
         let b = unsafe { FwpmFilterDeleteById0(self.handle, rule.v6) };
-        check(a).and(check(b))
+        check("FwpmFilterDeleteById0", a).and(check("FwpmFilterDeleteById0", b))
     }
 }
 
@@ -248,9 +272,27 @@ mod tests {
 
     #[test]
     fn access_denied_message() {
-        assert!(describe(5).contains("Administrator"));
-        assert!(describe(0x8032_0042).contains("Administrator"));
-        assert!(describe(0x8032_0009).contains("0x80320009"));
+        for code in [5, 0x8032_0042] {
+            let err = check("FwpmEngineOpen0", code).unwrap_err();
+            assert!(matches!(err, WfpError::AccessDenied));
+            assert_eq!(err.to_string(), "requires Administrator (access denied)");
+        }
+    }
+
+    #[test]
+    fn api_error_names_call_and_code() {
+        assert!(check("FwpmFilterAdd0", 0).is_ok());
+        let err = check("FwpmFilterAdd0", 0x8032_0009).unwrap_err();
+        assert!(matches!(
+            err,
+            WfpError::Api {
+                call: "FwpmFilterAdd0",
+                code: 0x8032_0009
+            }
+        ));
+        let text = err.to_string();
+        assert!(text.starts_with("FwpmFilterAdd0 failed: "), "{text}");
+        assert!(text.ends_with("(0x80320009)"), "{text}");
     }
 
     /// Regression test for `FWP_E_WRONG_SESSION` (0x8032000C): two live sessions must
@@ -292,7 +334,7 @@ mod tests {
             assert!(rule.v4 != 0 && rule.v6 != 0);
         } else {
             let err = result.expect_err("standard user must not be able to add filters");
-            assert!(!err.is_empty());
+            assert!(!err.to_string().is_empty());
         }
     }
 }

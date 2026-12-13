@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use netpulse::cli::{self, Command};
+use netpulse::cli::{self, CliError, Command};
 use netpulse::core::privilege;
 
 fn main() -> ExitCode {
@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         Err(e) => {
             privilege::attach_parent_console();
             eprintln!("error: {e}\n\n{}", cli::USAGE);
-            return ExitCode::from(2);
+            return ExitCode::from(e.exit_code());
         }
     };
 
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         privilege::attach_parent_console();
     }
 
-    let result = match command {
+    let result: Result<(), CliError> = match command {
         Command::Help => {
             print!("{}", cli::USAGE);
             Ok(())
@@ -32,11 +32,17 @@ fn main() -> ExitCode {
         }
         Command::DumpConnections { resolve, compact } => cli::dump_connections(resolve, compact),
         Command::DumpApps {
+            demo: true,
+            compact,
+            ..
+        } => cli::dump_apps_demo(compact),
+        Command::DumpApps {
             sample_secs,
             compact,
+            demo: false,
         } => cli::dump_apps(sample_secs, compact),
         Command::Gui { demo } => {
-            netpulse::ui::run(privilege::is_elevated(), demo).map_err(std::io::Error::other)
+            netpulse::ui::run(privilege::is_elevated(), demo).map_err(CliError::from)
         }
     };
 
@@ -44,7 +50,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::FAILURE
+            ExitCode::from(e.exit_code())
         }
     }
 }

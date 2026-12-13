@@ -14,6 +14,7 @@ use ferrisetw::parser::Parser;
 use ferrisetw::provider::{EventFilter, Provider};
 use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::{UserTrace, stop_trace_by_name};
+use thiserror::Error;
 
 /// `{7DD42A49-5329-4832-8DFD-43D979153A88}`
 const KERNEL_NETWORK: u128 = 0x7dd42a49_5329_4832_8dfd_43d979153a88;
@@ -62,6 +63,26 @@ pub fn account(map: &mut HashMap<u32, ByteCounts>, pid: u32, size: u32, is_send:
     }
 }
 
+/// Why the real-time session could not be started.
+#[derive(Debug, Error)]
+pub enum EtwError {
+    #[error("requires Administrator (ETW real-time session access denied)")]
+    AccessDenied,
+    #[error("ETW session failed: {0}")]
+    Session(String),
+}
+
+impl EtwError {
+    /// Classifies ferrisetw's error text; its error type has no stable variants to match.
+    fn from_raw(raw: &str) -> Self {
+        if raw.contains("AccessDenied") || raw.contains("(5)") || raw.contains("0x80070005") {
+            Self::AccessDenied
+        } else {
+            Self::Session(raw.to_owned())
+        }
+    }
+}
+
 pub struct EtwMonitor {
     trace: Option<UserTrace>,
     counters: Arc<Mutex<HashMap<u32, ByteCounts>>>,
@@ -70,7 +91,7 @@ pub struct EtwMonitor {
 
 impl EtwMonitor {
     /// Starts the real-time session. Fails with a readable reason when not elevated.
-    pub fn start() -> Result<Self, String> {
+    pub fn start() -> Result<Self, EtwError> {
         // A previous instance that crashed leaves its real-time session behind.
         let _ = stop_trace_by_name(SESSION_NAME);
 
@@ -118,7 +139,7 @@ impl EtwMonitor {
             .named(SESSION_NAME.to_owned())
             .enable(provider)
             .start_and_process()
-            .map_err(|e| describe_error(&format!("{e:?}")))?;
+            .map_err(|e| EtwError::from_raw(&format!("{e:?}")))?;
 
         Ok(Self {
             trace: Some(trace),
@@ -146,14 +167,6 @@ impl Drop for EtwMonitor {
         if let Some(trace) = self.trace.take() {
             let _ = trace.stop();
         }
-    }
-}
-
-fn describe_error(raw: &str) -> String {
-    if raw.contains("AccessDenied") || raw.contains("(5)") || raw.contains("0x80070005") {
-        "requires Administrator (ETW real-time session access denied)".to_owned()
-    } else {
-        format!("ETW session failed: {raw}")
     }
 }
 
@@ -198,7 +211,16 @@ mod tests {
 
     #[test]
     fn access_denied_is_explained() {
-        assert!(describe_error("EtwNativeError(IoError(Os { code: 5, kind: PermissionDenied, message: \"AccessDenied\" }))").contains("Administrator"));
-        assert!(describe_error("weird").contains("weird"));
+        let denied = EtwError::from_raw(
+            "EtwNativeError(IoError(Os { code: 5, kind: PermissionDenied, message: \"AccessDenied\" }))",
+        );
+        assert!(matches!(denied, EtwError::AccessDenied));
+        assert_eq!(
+            denied.to_string(),
+            "requires Administrator (ETW real-time session access denied)"
+        );
+        let other = EtwError::from_raw("weird");
+        assert!(matches!(other, EtwError::Session(_)));
+        assert_eq!(other.to_string(), "ETW session failed: weird");
     }
 }

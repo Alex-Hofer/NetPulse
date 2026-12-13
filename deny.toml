@@ -1,0 +1,30 @@
+# cargo-deny policy. Run: cargo deny check
+
+[graph]
+# Evaluate the Windows-only dependency graph even on non-Windows runners.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# RustSec database (default). Yanked crates fail the check.
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Duplicate versions (e.g. windows-sys) are expected; surface but do not fail.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

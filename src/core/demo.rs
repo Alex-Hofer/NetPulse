@@ -53,15 +53,19 @@ struct Profile {
 struct ConnSpec {
     protocol: Protocol,
     local_port: u16,
-    remote: Option<(&'static str, u16)>,
+    remote: Option<(IpAddr, u16)>,
     host: Option<&'static str>,
     state: SocketState,
     pid_idx: usize,
 }
 
+const fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+}
+
 fn tcp(
     local_port: u16,
-    ip: &'static str,
+    ip: IpAddr,
     port: u16,
     host: &'static str,
     state: SocketState,
@@ -125,15 +129,36 @@ fn definitions() -> Vec<AppDef> {
                 burst: Some((19, 5, 4, 1_100_000.0, 50_000.0)),
             },
             conns: vec![
-                tcp(51234, "203.0.113.10", 443, "cdn.example.net", Est, 0),
-                tcp(51236, "203.0.113.11", 443, "cdn.example.net", Est, 1),
-                tcp(51240, "198.51.100.20", 443, "media.example.net", Est, 1),
-                tcp(51241, "198.51.100.21", 443, "media.example.net", Est, 1),
-                tcp(51250, "203.0.113.50", 443, "api.example.com", Est, 0),
-                tcp(51255, "203.0.113.10", 443, "cdn.example.net", Est, 2),
-                tcp(51260, "2001:db8::50", 443, "static.example.net", Est, 2),
-                tcp(51198, "203.0.113.10", 443, "cdn.example.net", Tw, 1),
-                tcp(51201, "198.51.100.20", 443, "media.example.net", Tw, 1),
+                tcp(51234, v4(203, 0, 113, 10), 443, "cdn.example.net", Est, 0),
+                tcp(51236, v4(203, 0, 113, 11), 443, "cdn.example.net", Est, 1),
+                tcp(
+                    51240,
+                    v4(198, 51, 100, 20),
+                    443,
+                    "media.example.net",
+                    Est,
+                    1,
+                ),
+                tcp(
+                    51241,
+                    v4(198, 51, 100, 21),
+                    443,
+                    "media.example.net",
+                    Est,
+                    1,
+                ),
+                tcp(51250, v4(203, 0, 113, 50), 443, "api.example.com", Est, 0),
+                tcp(51255, v4(203, 0, 113, 10), 443, "cdn.example.net", Est, 2),
+                tcp(
+                    51260,
+                    Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x50).into(),
+                    443,
+                    "static.example.net",
+                    Est,
+                    2,
+                ),
+                tcp(51198, v4(203, 0, 113, 10), 443, "cdn.example.net", Tw, 1),
+                tcp(51201, v4(198, 51, 100, 20), 443, "media.example.net", Tw, 1),
                 udp(52114, 0),
                 udp(52118, 2),
             ],
@@ -152,10 +177,17 @@ fn definitions() -> Vec<AppDef> {
                 burst: Some((31, 3, 11, 600_000.0, 12_000.0)),
             },
             conns: vec![
-                tcp(52010, "198.51.100.30", 443, "cdn.example.net", Est, 0),
-                tcp(52012, "198.51.100.31", 443, "api.example.com", Est, 1),
-                tcp(52015, "198.51.100.32", 443, "media.example.net", Est, 1),
-                tcp(52003, "198.51.100.30", 443, "cdn.example.net", Tw, 0),
+                tcp(52010, v4(198, 51, 100, 30), 443, "cdn.example.net", Est, 0),
+                tcp(52012, v4(198, 51, 100, 31), 443, "api.example.com", Est, 1),
+                tcp(
+                    52015,
+                    v4(198, 51, 100, 32),
+                    443,
+                    "media.example.net",
+                    Est,
+                    1,
+                ),
+                tcp(52003, v4(198, 51, 100, 30), 443, "cdn.example.net", Tw, 0),
                 udp(52020, 0),
             ],
             appears_at: 1,
@@ -173,8 +205,8 @@ fn definitions() -> Vec<AppDef> {
                 burst: None,
             },
             conns: vec![
-                tcp(53100, "203.0.113.80", 443, "media.example.net", Est, 0),
-                tcp(53104, "203.0.113.81", 443, "api.example.com", Est, 0),
+                tcp(53100, v4(203, 0, 113, 80), 443, "media.example.net", Est, 0),
+                tcp(53104, v4(203, 0, 113, 81), 443, "api.example.com", Est, 0),
                 udp(57621, 1),
             ],
             appears_at: 1,
@@ -192,8 +224,22 @@ fn definitions() -> Vec<AppDef> {
                 burst: Some((37, 4, 15, 1_800_000.0, 30_000.0)),
             },
             conns: vec![
-                tcp(54200, "198.51.100.140", 443, "content.example.net", Est, 0),
-                tcp(54203, "198.51.100.141", 27036, "api.example.com", Est, 0),
+                tcp(
+                    54200,
+                    v4(198, 51, 100, 140),
+                    443,
+                    "content.example.net",
+                    Est,
+                    0,
+                ),
+                tcp(
+                    54203,
+                    v4(198, 51, 100, 141),
+                    27036,
+                    "api.example.com",
+                    Est,
+                    0,
+                ),
                 udp(27036, 0),
             ],
             appears_at: 1,
@@ -211,9 +257,30 @@ fn definitions() -> Vec<AppDef> {
                 burst: None,
             },
             conns: vec![
-                tcp(54300, "192.0.2.44", 443, "telemetry.example.com", Est, 0),
-                tcp(54302, "198.51.100.77", 443, "update.example.org", Est, 1),
-                tcp(54306, "198.51.100.77", 443, "update.example.org", Tw, 1),
+                tcp(
+                    54300,
+                    v4(192, 0, 2, 44),
+                    443,
+                    "telemetry.example.com",
+                    Est,
+                    0,
+                ),
+                tcp(
+                    54302,
+                    v4(198, 51, 100, 77),
+                    443,
+                    "update.example.org",
+                    Est,
+                    1,
+                ),
+                tcp(
+                    54306,
+                    v4(198, 51, 100, 77),
+                    443,
+                    "update.example.org",
+                    Tw,
+                    1,
+                ),
                 listen(135, 2),
                 udp(123, 2),
                 udp(5353, 1),
@@ -233,7 +300,7 @@ fn definitions() -> Vec<AppDef> {
                 burst: None,
             },
             conns: vec![
-                tcp(54400, "192.0.2.10", 445, "files.example.net", Est, 0),
+                tcp(54400, v4(192, 0, 2, 10), 445, "files.example.net", Est, 0),
                 listen(445, 0),
             ],
             appears_at: 1,
@@ -252,7 +319,7 @@ fn definitions() -> Vec<AppDef> {
             },
             conns: vec![tcp(
                 54500,
-                "198.51.100.77",
+                v4(198, 51, 100, 77),
                 443,
                 "update.example.org",
                 Est,
@@ -273,8 +340,8 @@ fn definitions() -> Vec<AppDef> {
                 burst: None,
             },
             conns: vec![
-                tcp(54600, "203.0.113.90", 443, "cdn.example.net", Est, 0),
-                tcp(54601, "203.0.113.91", 443, "api.example.com", Tw, 0),
+                tcp(54600, v4(203, 0, 113, 90), 443, "cdn.example.net", Est, 0),
+                tcp(54601, v4(203, 0, 113, 91), 443, "api.example.com", Tw, 0),
             ],
             appears_at: 1,
         },
@@ -290,7 +357,14 @@ fn definitions() -> Vec<AppDef> {
                 noise: 0.2,
                 burst: None,
             },
-            conns: vec![tcp(54700, "203.0.113.50", 443, "api.example.com", Est, 0)],
+            conns: vec![tcp(
+                54700,
+                v4(203, 0, 113, 50),
+                443,
+                "api.example.com",
+                Est,
+                0,
+            )],
             appears_at: CURL_TICK,
         },
     ]
@@ -348,9 +422,7 @@ impl DemoApp {
             .conns
             .iter()
             .map(|c| {
-                let remote = c.remote.map(|(ip, port)| {
-                    SocketAddr::new(ip.parse::<IpAddr>().expect("static documentation IP"), port)
-                });
+                let remote = c.remote.map(|(ip, port)| SocketAddr::new(ip, port));
                 let local_ip = match remote {
                     Some(r) if r.is_ipv6() => IpAddr::V6(LOCAL_V6),
                     Some(_) => IpAddr::V4(LOCAL_V4),
@@ -544,6 +616,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn three_ticks_give_identical_names_and_rates() {
+        let run = || {
+            let mut s = DemoSource::new();
+            let mut last = None;
+            for _ in 0..3 {
+                last = Some(s.tick().0);
+            }
+            let snap = last.unwrap();
+            snap.apps
+                .iter()
+                .map(|a| (a.name.clone(), a.up_bps, a.down_bps))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (run(), run());
+        assert!(a.iter().any(|(name, ..)| name == "curl.exe"));
+        assert_eq!(a, b);
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod theme;
 pub mod widgets;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -97,7 +98,8 @@ pub struct NetPulseApp {
     firewall: Option<FirewallHandle>,
     snapshot: Arc<ArcSwap<Snapshot>>,
     events: Receiver<AppEvent>,
-    icons: IconWorker,
+    /// `None` when the worker thread could not start; rows then render without icons.
+    icons: Option<IconWorker>,
     textures: HashMap<String, Option<TextureHandle>>,
     search: String,
     query: Query,
@@ -113,7 +115,7 @@ pub struct NetPulseApp {
 }
 
 impl NetPulseApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, elevated: bool, demo: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, elevated: bool, demo: bool) -> io::Result<Self> {
         theme::apply(&cc.egui_ctx);
         // Demo mode behaves like an elevated session so the admin features are visible.
         let elevated = elevated || demo;
@@ -128,18 +130,23 @@ impl NetPulseApp {
                     move || source.tick()
                 },
                 Some(waker),
-            )
+            )?
         } else {
-            collector::spawn(Duration::from_secs(1), elevated, Some(waker))
+            collector::spawn(Duration::from_secs(1), elevated, Some(waker))?
         };
         // Demo mode never talks to the real firewall.
-        let firewall = (!demo).then(|| {
+        let mut firewall_error = None;
+        let firewall = if demo {
+            None
+        } else {
             let ctx = cc.egui_ctx.clone();
             firewall::spawn(Box::new(move || ctx.request_repaint()))
-        });
+                .inspect_err(|e| firewall_error = Some(e.to_string()))
+                .ok()
+        };
         let ctx = cc.egui_ctx.clone();
-        let icons = icons::spawn(Box::new(move || ctx.request_repaint()));
-        Self {
+        let icons = icons::spawn(Box::new(move || ctx.request_repaint())).ok();
+        let mut app = Self {
             snapshot: Arc::clone(&collector.snapshot),
             events: collector.events.clone(),
             collector: Some(collector),
@@ -157,7 +164,11 @@ impl NetPulseApp {
             elevated,
             demo,
             frame_ms: 0.0,
+        };
+        if let Some(err) = firewall_error {
+            app.toast(format!("Firewall unavailable: {err}"), theme::WARN);
         }
+        Ok(app)
     }
 
     fn toast(&mut self, text: impl Into<String>, color: Color32) {
@@ -226,7 +237,7 @@ impl NetPulseApp {
             }
         }
 
-        while let Ok(Some(img)) = self.icons.results.try_recv() {
+        while let Some(Ok(Some(img))) = self.icons.as_ref().map(|w| w.results.try_recv()) {
             let tex = (!img.rgba.is_empty()).then(|| {
                 ctx.load_texture(
                     format!("icon:{}", img.path),
@@ -250,7 +261,11 @@ impl NetPulseApp {
             Some(Some(t)) => Some(t.id()),
             Some(None) => None,
             None => {
-                if self.icons.requests.try_send(path.to_owned()).is_ok() {
+                let queued = self
+                    .icons
+                    .as_ref()
+                    .is_some_and(|w| w.requests.try_send(path.to_owned()).is_ok());
+                if queued {
                     self.textures.insert(path.to_owned(), None);
                 }
                 None
@@ -867,7 +882,7 @@ impl Drop for NetPulseApp {
 }
 
 /// Opens the main window. Blocks until it is closed.
-pub fn run(elevated: bool, demo: bool) -> Result<(), String> {
+pub fn run(elevated: bool, demo: bool) -> Result<(), eframe::Error> {
     let title = if demo {
         "NetPulse — Demo"
     } else if elevated {
@@ -886,9 +901,8 @@ pub fn run(elevated: bool, demo: bool) -> Result<(), String> {
     eframe::run_native(
         "NetPulse",
         options,
-        Box::new(move |cc| Ok(Box::new(NetPulseApp::new(cc, elevated, demo)))),
+        Box::new(move |cc| Ok(Box::new(NetPulseApp::new(cc, elevated, demo)?))),
     )
-    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
