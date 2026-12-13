@@ -1,0 +1,50 @@
+[package]
+name = "netpulse"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Zero-freeze, GPU-accelerated network monitor and per-app firewall for Windows 11"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/Alex-Hofer/netpulse"
+authors = ["Alex Hofer"]
+keywords = ["windows", "firewall", "network", "etw", "wfp"]
+categories = ["network-programming", "gui"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+crossbeam-channel = "0.5"
+arc-swap = "1.9"
+dns-lookup = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Rpc",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
