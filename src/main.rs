@@ -1,6 +1,7 @@
 // Release builds use the GUI subsystem (no console window); CLI modes re-attach
 // to the parent console. Debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 use std::process::ExitCode;
 

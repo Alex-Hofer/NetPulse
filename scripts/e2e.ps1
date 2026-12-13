@@ -185,8 +185,8 @@ try {
         } elseif (-not $elevated) {
             Add-Result 'admin section' 'SKIP' 'not elevated; rerun from an Administrator PowerShell'
         } else {
-            Invoke-Check 'cargo test --release --lib firewall' {
-                $r = Invoke-Native 'cargo' 'test --release --lib firewall' 1800
+            Invoke-Check 'cargo test --release --lib (firewall, sys::wfp)' {
+                $r = Invoke-Native 'cargo' 'test --release --lib -- firewall sys::wfp' 1800
                 $tail = ($r.Out -split "`r?`n" | Where-Object { $_ -match 'test result|FAILED|panicked' } | Select-Object -First 3) -join ' | '
                 Assert ($r.Code -eq 0) "exit $($r.Code): $tail"
                 $tail

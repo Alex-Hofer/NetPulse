@@ -4,15 +4,15 @@
 //! the Base Filtering Engine service that can take milliseconds. The UI therefore
 //! only sends [`FirewallCommand`]s and reacts to [`FirewallEvent`]s.
 
-pub mod wfp;
-
 use std::collections::HashMap;
 use std::io;
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 
-use wfp::{BlockRule, WfpEngine};
+use crate::model::SocketState;
+use crate::sys::iphlp;
+use crate::sys::wfp::{BlockRule, WfpEngine};
 
 #[derive(Debug, Clone)]
 pub enum FirewallCommand {
@@ -62,6 +62,22 @@ impl FirewallHandle {
     }
 }
 
+/// Resets established IPv4 TCP connections owned by `pids` (admin only).
+/// ALE_AUTH_CONNECT only stops *new* connections; this ends the existing ones.
+/// Returns how many connections were reset.
+fn reset_tcp_connections(pids: &[u32]) -> usize {
+    let Ok(rows) = iphlp::tcp4_rows() else {
+        return 0;
+    };
+    rows.iter()
+        .filter(|r| {
+            pids.contains(&r.dwOwningPid)
+                && SocketState::from_mib(r.dwState) == SocketState::Established
+        })
+        .filter(|r| iphlp::delete_tcb(r))
+        .count()
+}
+
 /// Spawns the firewall thread. The engine is opened lazily on the first block request.
 pub fn spawn(on_event: Box<dyn Fn() + Send>) -> io::Result<FirewallHandle> {
     let (cmd_tx, cmd_rx) = bounded::<FirewallCommand>(32);
@@ -87,7 +103,7 @@ pub fn spawn(on_event: Box<dyn Fn() + Send>) -> io::Result<FirewallHandle> {
                             match opened.and_then(|e| e.block_app(&path)) {
                                 Ok(rule) => {
                                     rules.insert(key.clone(), rule);
-                                    let reset = wfp::reset_tcp_connections(&pids);
+                                    let reset = reset_tcp_connections(&pids);
                                     FirewallEvent::Blocked {
                                         key,
                                         reset_connections: reset,
@@ -152,7 +168,7 @@ mod tests {
             pids: vec![],
         });
         let ev = fw.events.recv_timeout(Duration::from_secs(10)).unwrap();
-        if crate::core::privilege::is_elevated() {
+        if crate::sys::privilege::is_elevated() {
             assert!(matches!(ev, FirewallEvent::Blocked { .. }), "{ev:?}");
         } else {
             assert!(matches!(ev, FirewallEvent::Error { .. }), "{ev:?}");

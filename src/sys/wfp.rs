@@ -7,9 +7,6 @@
 
 use thiserror::Error;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
-use windows::Win32::NetworkManagement::IpHelper::{
-    MIB_TCP_STATE_DELETE_TCB, MIB_TCP_STATE_ESTAB, MIB_TCPROW_LH, MIB_TCPROW_LH_0, SetTcpEntry,
-};
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0,
     FWP_CONDITION_VALUE0_0, FWP_EMPTY, FWP_MATCH_EQUAL, FWPM_CONDITION_ALE_APP_ID,
@@ -21,8 +18,6 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
-
-use crate::core::sockets;
 
 const SUBLAYER_WEIGHT: u16 = 0x7fff;
 
@@ -132,6 +127,7 @@ impl WfpEngine {
     }
 
     /// Key of this session's private sublayer.
+    #[cfg(test)]
     pub fn sublayer_key(&self) -> GUID {
         self.sublayer
     }
@@ -240,35 +236,10 @@ impl Drop for WfpEngine {
     }
 }
 
-/// Resets established IPv4 TCP connections owned by `pids` (admin only).
-/// ALE_AUTH_CONNECT only stops *new* connections; this ends the existing ones.
-/// Returns how many connections were reset.
-pub fn reset_tcp_connections(pids: &[u32]) -> usize {
-    let Ok(rows) = sockets::tcp4_rows() else {
-        return 0;
-    };
-    rows.iter()
-        .filter(|r| pids.contains(&r.dwOwningPid) && r.dwState == MIB_TCP_STATE_ESTAB.0 as u32)
-        .filter(|r| {
-            let row = MIB_TCPROW_LH {
-                Anonymous: MIB_TCPROW_LH_0 {
-                    State: MIB_TCP_STATE_DELETE_TCB,
-                },
-                dwLocalAddr: r.dwLocalAddr,
-                dwLocalPort: r.dwLocalPort,
-                dwRemoteAddr: r.dwRemoteAddr,
-                dwRemotePort: r.dwRemotePort,
-            };
-            // SAFETY: `row` is a fully initialised MIB_TCPROW_LH.
-            unsafe { SetTcpEntry(&row) == 0 }
-        })
-        .count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::privilege::is_elevated;
+    use crate::sys::privilege::is_elevated;
 
     #[test]
     fn access_denied_message() {

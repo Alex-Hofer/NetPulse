@@ -54,7 +54,7 @@ In Standard mode the header shows a `STANDARD` badge and a **Restart as admin** 
 
 ## Architecture
 
-Six threads, no shared state the UI can wait on. Workers own their data and hand finished results to the UI through bounded channels or an `ArcSwap` snapshot. Details and the rationale for each choice are in [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/RESEARCH.md](docs/RESEARCH.md).
+Six threads, no shared state the UI can wait on. Workers own their data and hand finished results to the UI through bounded channels or an `ArcSwap` snapshot. Details and the rationale for each choice are in [ARCHITECTURE.md](ARCHITECTURE.md), [docs/RESEARCH.md](docs/RESEARCH.md) and the [decision records](docs/adr/README.md).
 
 ```mermaid
 flowchart LR
@@ -108,11 +108,11 @@ Rules the design follows:
 The firewall is built so that a bug or a bad click cannot leave a permanent lockout.
 
 - **Dynamic session.** The WFP engine is opened with `FWPM_SESSION_FLAG_DYNAMIC`. The Base Filtering Engine deletes every object created in that session when the engine handle is closed or when the owning process dies, including a crash or a kill from Task Manager.
-- **Own sublayer.** All filters live in a NetPulse sublayer with a fixed key, so they are identifiable and never mixed with Defender Firewall rules.
+- **Own sublayer per session.** All filters live in a NetPulse sublayer whose key is generated randomly for each session, so they are identifiable, never mixed with Defender Firewall rules, and two sessions (two instances, parallel tests) cannot collide on a shared sublayer ([ADR 0003](docs/adr/0003-wfp-session-sublayer-key.md)).
 - **One transaction per block.** The IPv4 and IPv6 filters for an app are added in a single WFP transaction. If either fails, the transaction is aborted and nothing is left half-applied.
 - **Match by application.** Filters use `FWPM_CONDITION_ALE_APP_ID` on `ALE_AUTH_CONNECT_V4` and `_V6`, so they apply to one executable and only to new outbound connections.
 - **Existing connections.** After adding the filters, established IPv4 TCP connections of the app are reset with `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)`.
-- **Nothing persistent.** NetPulse never writes `FWPM_FILTER_FLAG_PERSISTENT` filters and never touches `INetFwPolicy2` rules. Blocks are session-only by design.
+- **Nothing persistent.** NetPulse never writes `FWPM_FILTER_FLAG_PERSISTENT` filters and never touches `INetFwPolicy2` rules. Blocks are session-only by design ([ADR 0005](docs/adr/0005-block-semantics.md)).
 - **Failures are visible.** WFP errors come back as an event and render as a toast; the row's toggle does not flip. A standard user gets "requires Administrator" instead of a silent no-op.
 
 ## Performance
@@ -211,34 +211,44 @@ cargo llvm-cov --summary-only     # line coverage (needs cargo-llvm-cov and llvm
 ```text
 src/
   main.rs            CLI parsing, --dump-* modes, GUI launch, shutdown
-  lib.rs             crate root
+  lib.rs             crate root (denies unsafe code, one exception: sys)
   cli.rs             argument parsing and JSON dump modes
   model.rs           plain data types shared by all threads
   search.rs          fuzzy matcher and query parser
   history.rs         fixed-size ring buffer for sparklines
   format.rs          byte and rate formatting
+  sys/               private module: all FFI as safe wrappers
+    handle.rs        RAII kernel handle
+    iphlp.rs         GetExtendedTcpTable / UdpTable, SetTcpEntry
+    process.rs       ToolHelp, QueryFullProcessImageNameW, working set
+    privilege.rs     elevation check, relaunch as admin, console attach
+    icons.rs         SHGetFileInfoW / GDI to RGBA
+    wfp.rs           WFP dynamic session, app-id filters
   core/
-    sockets.rs       GetExtendedTcpTable / GetExtendedUdpTable
-    process.rs       ToolHelp + QueryFullProcessImageNameW, cached
+    sockets.rs       raw rows to SocketEntry
+    process.rs       PID to name/path, cached
     dns.rs           reverse-DNS worker pool and cache
     etw.rs           Kernel-Network ETW consumer, per-PID byte counters
-    privilege.rs     elevation check, relaunch as admin
+    privilege.rs     re-exports sys::privilege
     collector.rs     1 Hz loop: grouping, rates, first-seen, snapshot publish
-    icons.rs         HICON to RGBA worker
+    icons.rs         icon worker thread
+    demo.rs          deterministic synthetic data for --demo
   firewall/
-    mod.rs           command/event types and worker thread
-    wfp.rs           WFP dynamic session, app-id filters, TCP reset
+    mod.rs           command/event types, worker thread, TCP reset
   ui/
     mod.rs           eframe::App implementation
     theme.rs         dark palette
     widgets.rs       sparkline, badges
+tests/cli.rs         integration tests against the real binary
+scripts/             e2e.ps1, bench.ps1, capture-window.ps1
 docs/RESEARCH.md     API and crate choices with rejected alternatives
-ARCHITECTURE.md      thread model, data model, budgets
+docs/adr/            architecture decision records
+ARCHITECTURE.md      thread model, data model, errors, testing
 TASKS.md             milestones and backlog
-scripts/             benchmark and screenshot helpers
+CHANGELOG.md         release notes
 ```
 
-`model`, `search`, `history` and `format` contain no `unsafe` and no Win32 types. Every `unsafe` block lives in `core::*` or `firewall::wfp` and has a `SAFETY:` comment.
+`model`, `search`, `history` and `format` contain no `unsafe` and no Win32 types. Every `unsafe` block lives under `src/sys/` and has a `SAFETY:` comment; everywhere else the crate denies `unsafe_code` ([ADR 0006](docs/adr/0006-unsafe-in-private-sys-module.md)).
 
 ## Limitations
 
@@ -248,17 +258,17 @@ scripts/             benchmark and screenshot helpers
 - Blocks apply to outbound connection attempts only. Inbound traffic is not filtered.
 - Rates are per process, not per connection.
 - Windows only. The code targets Windows 10 and 11 APIs; it does not build on other platforms.
-- The admin paths of ETW and WFP are implemented, but their manual check in an elevated session is still pending (see [TASKS.md](TASKS.md)). The standard-user path was verified: blocking returns "requires Administrator".
+- The ETW and WFP admin paths are covered by [scripts/e2e.ps1](scripts/e2e.ps1) (admin section, including checks that no ETW session or WFP filter is left behind). CI cannot elevate, so that section runs on the maintainer's machine before a release. As a standard user, blocking returns "requires Administrator".
 
 ## Roadmap
 
-Ideas from the TASKS.md backlog, not committed:
+Candidates ranked in [docs/EXTENSIONS-RESEARCH.md](docs/EXTENSIONS-RESEARCH.md), not committed:
 
-- GeoIP and ASN column from a bundled MaxMind-compatible database
-- Opt-in persistent rules (`FWPM_FILTER_FLAG_PERSISTENT`) with a panic reset
-- Per-connection byte counters from the ETW `daddr` / `dport` fields
-- Tray icon and toast notifications
-- Code signing and an MSI installer
+- Tray icon and toast notifications with Block / Allow actions
+- Accurate domain names from ETW `Microsoft-Windows-DNS-Client` instead of reverse DNS
+- Opt-in persistent rules with a reset command (blocks stay session-only by default)
+- Traffic history over days and weeks (SQLite, rollups)
+- Elevated service plus unprivileged UI (privilege separation)
 
 ## License
 

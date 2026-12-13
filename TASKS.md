@@ -38,7 +38,7 @@ cargo test
 
 ## Milestone 3 – Firewall & first-connect alert
 
-- [x] `firewall::wfp` dynamic session, sublayer, V4+V6 ALE connect block, unblock
+- [x] `sys::wfp` dynamic session (originally `firewall::wfp`), sublayer, V4+V6 ALE connect block, unblock
 - [x] Reset existing IPv4 TCP connections of a blocked app
 - [x] Firewall worker thread + command/event channels
 - [x] Block toggle per app, disabled with tooltip in Standard mode, "Restart as admin"
@@ -67,6 +67,9 @@ cargo test
 - [x] `scripts/e2e.ps1`: CLI checks, GUI smoke test, admin cleanup checks (ETW session, WFP filters); CI runs it with `-SkipBuild -NoGui`
 - [x] `cargo deny check` (`deny.toml`: RustSec advisories, license allow list, bans, sources) locally and as CI job `supply-chain`
 - [x] Coverage report with `cargo llvm-cov` (local summary, CI job `coverage` with step summary and `lcov.info` artifact; no external upload service)
+- [x] Architecture boundary: all FFI in the private `src/sys/` module; crate root denies `unsafe_code` (`grep -rn unsafe src` matches only `src/sys/` and the lint attributes)
+- [x] ADRs in `docs/adr/` (0001-0008) with an index
+- [x] `CHANGELOG.md` (Keep a Changelog), version 0.2.0
 
 ## Backlog (ideas, not committed)
 
