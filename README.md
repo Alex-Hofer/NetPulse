@@ -50,7 +50,7 @@ NetPulse replaces two Windows tools that each do half the job and do it awkwardl
 | Reset of existing IPv4 TCP connections of a blocked app | no | yes |
 | Status bar: snapshot age, collector time, frame time, RAM | yes | yes |
 
-In Standard mode the header shows a `STANDARD` badge and a **Restart as admin** button that relaunches the binary through UAC. The executable manifest stays `asInvoker`, so starting NetPulse never triggers a UAC prompt by itself.
+In Standard mode the header shows a `STANDARD` badge and a **Restart as admin** button that relaunches the binary through UAC. The binary embeds no elevation manifest, so Windows runs it with the caller's rights (`asInvoker`) and starting NetPulse never triggers a UAC prompt by itself.
 
 ## Architecture
 

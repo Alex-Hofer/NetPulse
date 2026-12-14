@@ -161,7 +161,7 @@ impl EtwStatus {
 /// All sockets of one executable, aggregated across its processes.
 #[derive(Debug, Clone, Serialize)]
 pub struct AppSummary {
-    /// Stable grouping key (lower-cased path, or `name|pid` when the path is unknown).
+    /// Stable grouping key (lower-cased path, or `name:<exe>` when the path is unknown).
     pub key: String,
     pub name: String,
     pub path: Option<String>,

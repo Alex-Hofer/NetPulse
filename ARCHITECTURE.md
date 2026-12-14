@@ -92,8 +92,9 @@ channels), [ADR 0004](docs/adr/0004-etw-kernel-network.md) (ETW),
 
 Elevation is detected once at startup (`GetTokenInformation(TokenElevation)`).
 The header shows an `ADMIN` or `STANDARD` badge; in Standard mode a button calls
-`ShellExecuteW("runas", self)` and exits on success. The binary manifest stays
-`asInvoker`, so double-clicking never triggers UAC.
+`ShellExecuteW("runas", self)` and exits on success. The binary embeds no elevation
+manifest, so Windows starts it with the caller's token (`asInvoker`) and double-clicking
+never triggers UAC.
 
 ## Data model
 
@@ -108,11 +109,11 @@ Snapshot      { seq, apps: Vec<AppSummary>, totals, etw: EtwStatus, elevated,
                 collect_ms, self_memory, warnings }
 ```
 
-- **App key** = lower-cased full path when known, otherwise `name|pid` fallback.
+- **App key** = lower-cased full path when known, otherwise `name:<exe>` (lower-cased).
   Several PIDs of the same exe (e.g. browser processes) group into one app.
 - **History** is a fixed 60-slot ring per app (`[f32; 60]` ×2 ≈ 480 B/app), kept in the
   collector and copied into the snapshot. Apps that disappear are evicted after
-  60 s without sockets.
+  120 s without sockets or traffic (`EVICT_AFTER`).
 - **search_text** is precomputed by the collector (lower-cased name, path, hosts, IPs,
   ports, protocols) so filtering in the UI is a pure string scan.
 
